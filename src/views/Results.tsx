@@ -54,6 +54,69 @@ const waitForReportImages = async (root: HTMLElement) => {
 
 const getReportElement = (root: HTMLElement) => root.querySelector<HTMLElement>(".print-report") ?? root;
 
+const sanitizeUnsupportedColors = (root: HTMLElement) => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return;
+
+  const colorFunctionPattern = /\b(?:oklch|oklab|lch|lab|color-mix|color)\(/gi;
+  const elements = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))];
+
+  const normalizeColor = (value: string) => {
+    if (!CSS.supports("color", value)) return null;
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = value;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+    if (red === undefined || green === undefined || blue === undefined || alpha === undefined) return null;
+    return alpha === 255
+      ? `rgb(${red}, ${green}, ${blue})`
+      : `rgba(${red}, ${green}, ${blue}, ${Number((alpha / 255).toFixed(3))})`;
+  };
+
+  const replaceColors = (value: string) => {
+    let result = "";
+    let cursor = 0;
+    colorFunctionPattern.lastIndex = 0;
+
+    for (let match = colorFunctionPattern.exec(value); match; match = colorFunctionPattern.exec(value)) {
+      let depth = 1;
+      let end = match.index + match[0].length;
+      while (end < value.length && depth > 0) {
+        if (value[end] === "(") depth += 1;
+        if (value[end] === ")") depth -= 1;
+        end += 1;
+      }
+      if (depth !== 0) continue;
+
+      const colorFunction = value.slice(match.index, end);
+      const normalized = normalizeColor(colorFunction);
+      if (normalized) {
+        result += value.slice(cursor, match.index) + normalized;
+        cursor = end;
+        colorFunctionPattern.lastIndex = end;
+      }
+    }
+
+    return cursor === 0 ? value : result + value.slice(cursor);
+  };
+
+  for (const element of elements) {
+    const computed = window.getComputedStyle(element);
+    for (let index = 0; index < computed.length; index += 1) {
+      const property = computed.item(index);
+      const value = computed.getPropertyValue(property);
+      colorFunctionPattern.lastIndex = 0;
+      if (!colorFunctionPattern.test(value)) continue;
+      colorFunctionPattern.lastIndex = 0;
+      const sanitized = replaceColors(value);
+      if (sanitized !== value) element.style.setProperty(property, sanitized);
+    }
+  }
+};
+
 const Results = () => {
   const [serial, setSerial] = useState("");
   useEffect(() => {
@@ -216,6 +279,7 @@ const Results = () => {
       await waitForReportImages(clone);
       await document.fonts?.ready;
       await waitForNextPaint();
+      sanitizeUnsupportedColors(clone);
 
       const canvas = await html2canvas(clone, {
         scale: 2,
